@@ -1,0 +1,6 @@
+{
+  "name": "SpotBacktest — Binance Spot Strategy Backtester",
+  "description": "Minimalist, realistic Binance Spot cryptocurrency strategy backtester with live historical klines, universal strategy transpilation, and interactive candlestick & equity curve analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
