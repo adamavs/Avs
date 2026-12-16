@@ -16,6 +16,7 @@ import {
 import type {
   ExecutionMarker,
   PortfolioBacktestResult,
+  PortfolioSymbolChartData,
   Trade,
 } from '../types';
 import {
@@ -35,6 +36,9 @@ interface PortfolioChartsProps {
   onSelectSymbol: (symbol: string) => void;
   focusedTrade: Trade | null;
   splitLineTime?: number | null;
+  overrideSymbolData?: PortfolioSymbolChartData | null;
+  isLoadingSymbolChart?: boolean;
+  symbolChartError?: string | null;
 }
 
 interface PortfolioHoverReadout {
@@ -61,6 +65,9 @@ export const PortfolioCharts: React.FC<PortfolioChartsProps> = ({
   onSelectSymbol,
   focusedTrade,
   splitLineTime = null,
+  overrideSymbolData = null,
+  isLoadingSymbolChart = false,
+  symbolChartError = null,
 }) => {
   const equityContainerRef = useRef<HTMLDivElement | null>(null);
   const drawdownContainerRef = useRef<HTMLDivElement | null>(null);
@@ -81,7 +88,10 @@ export const PortfolioCharts: React.FC<PortfolioChartsProps> = ({
     return map;
   }, [result.equityCurve]);
 
-  const symbolData = result.symbolCharts[selectedSymbol] ?? Object.values(result.symbolCharts)[0];
+  const symbolData =
+    overrideSymbolData ??
+    result.symbolCharts[selectedSymbol] ??
+    Object.values(result.symbolCharts)[0];
 
   const symbolCandleByTime = useMemo(() => {
     const map = new Map<number, (typeof symbolData.candles)[number]>();
@@ -694,7 +704,18 @@ export const PortfolioCharts: React.FC<PortfolioChartsProps> = ({
           </button>
         </div>
 
-        {!symbolData || symbolData.candles.length === 0 ? (
+        {isLoadingSymbolChart ? (
+          <div
+            data-testid="symbol-chart-loading"
+            className="px-4 py-12 text-center font-mono text-xs text-[#848e9c]"
+          >
+            Loading <span className="text-[#eaecef]">{selectedSymbol}</span> candles from server...
+          </div>
+        ) : symbolChartError ? (
+          <div className="px-4 py-12 text-center font-mono text-xs text-[#ff8a98]">
+            {symbolChartError}
+          </div>
+        ) : !symbolData || symbolData.candles.length === 0 ? (
           <div className="px-4 py-12 text-center text-sm text-[#848e9c]">
             No candles available for <span className="font-mono text-[#eaecef]">{selectedSymbol}</span>{' '}
             in this period.

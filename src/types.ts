@@ -235,6 +235,8 @@ export interface PortfolioBacktestResult {
   portfolioMetrics: PortfolioMetricsExtra;
   assetBreakdown: AssetBreakdownRow[];
   symbolCharts: Record<string, PortfolioSymbolChartData>;
+  /** True when server stripped raw per-symbol candles for compact JSON and serves them on demand */
+  symbolChartsLazy?: boolean;
   loadedTimeframes: Timeframe[];
   executionTimeMs: number;
   split?: PortfolioSplitData;
@@ -246,6 +248,62 @@ export function isPortfolioResult(
   result: AnyBacktestResult | null
 ): result is PortfolioBacktestResult {
   return result !== null && 'kind' in result && result.kind === 'portfolio';
+}
+
+export type ExecutionMode = 'browser' | 'server';
+
+export type ServerJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface ServerJobConfigPreview {
+  mode: BacktestMode;
+  symbol?: string;
+  symbolsCount?: number;
+  symbolsPreview?: string;
+  timeframe: Timeframe;
+  startDate: string;
+  endDate: string;
+  initialCapital: number;
+  splitMode: SplitMode;
+  allocationMode?: PortfolioAllocationMode;
+  entryPriority?: EntryPriorityMode;
+}
+
+export interface ServerJobSummaryMetrics {
+  netProfitUsd: number;
+  netProfitPct: number;
+  winRatePct: number;
+  maxDrawdownPct: number;
+  profitFactor: number | null;
+  totalTrades: number;
+  finalEquity: number;
+}
+
+export interface ServerJobSummary {
+  id: string;
+  status: ServerJobStatus;
+  progressText: string;
+  progressPct: number;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  error: string | null;
+  summaryMetrics: ServerJobSummaryMetrics | null;
+  configPreview: ServerJobConfigPreview;
+}
+
+export interface ServerJobDetail extends ServerJobSummary {
+  config?: BacktestConfig;
+  code?: string;
+  compiledInfo?: TranspileResult | null;
+  result?: AnyBacktestResult | null;
+}
+
+export interface ServerHealthResponse {
+  ok: boolean;
+  status?: string;
+  mode: 'server';
+  activeJobs: number;
+  totalJobs: number;
 }
 
 export interface TranspileResult {

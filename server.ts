@@ -3,6 +3,8 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Type } from '@google/genai';
+import { ServerJobManager } from './src/server/jobManager';
+import type { SplitViewMode, Timeframe } from './src/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,7 +12,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const VALID_TIMEFRAMES = new Set(['1m', '5m', '15m', '30m', '1h', '4h', '1d']);
+const VALID_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '30m', '1h', '4h', '1d']);
+const VALID_CHART_VIEWS = new Set<SplitViewMode>(['full', 'inSample', 'outOfSample']);
 const MAX_CODE_CHARS = 100_000;
 
 function createGeminiClient() {
@@ -134,108 +137,265 @@ const trendUp = htf.candle.close > htfEma200[htf.index];
 
 Always check for \`Number.isNaN(...)\` during indicator warm-up periods before generating Buy/Sell signals.`;
 
+class HttpStatusError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'HttpStatusError';
+  }
+}
+
+async function transpileStrategyWithGemini(
+  code: string,
+  signal?: AbortSignal
+): Promise<{
+  compiledCode: string;
+  detectedLanguage: string;
+  requiredTimeframes: Timeframe[];
+  summary: string;
+}> {
+  if (typeof code !== 'string' || code.trim().length === 0) {
+    throw new HttpStatusError(400, 'Strategy code is required and must be a non-empty string.');
+  }
+  if (code.length > MAX_CODE_CHARS) {
+    throw new HttpStatusError(
+      400,
+      `Strategy code exceeds the maximum limit of ${MAX_CODE_CHARS.toLocaleString()} characters.`
+    );
+  }
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  const ai = createGeminiClient();
+  if (!ai) {
+    throw new HttpStatusError(
+      503,
+      'GEMINI_API_KEY is not configured on the server. Configure it in Settings > Secrets, or paste native JavaScript conforming to onCandle(ctx).'
+    );
+  }
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `Transpile the following trading strategy into an exact deterministic JavaScript onCandle(ctx) function for the Binance Spot backtester:\n\n\`\`\`\n${code}\n\`\`\``,
+    config: {
+      systemInstruction: TRANSPILER_SYSTEM_INSTRUCTION,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          compiledCode: {
+            type: Type.STRING,
+            description:
+              'Pure executable JavaScript defining function onCandle(ctx) { ... } with no markdown fences and no TypeScript syntax.',
+          },
+          detectedLanguage: {
+            type: Type.STRING,
+            description:
+              'Detected source language or framework, e.g. "Pine Script v5", "Python", "MQL5", "JavaScript", or "Custom Rules".',
+          },
+          requiredTimeframes: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              'Higher Binance Spot timeframes explicitly referenced by the strategy (from 1m, 5m, 15m, 30m, 1h, 4h, 1d). Empty array if single-timeframe.',
+          },
+          summary: {
+            type: Type.STRING,
+            description:
+              'One concise factual sentence describing the exact entry, exit, and risk rules transpiled.',
+          },
+        },
+        required: ['compiledCode', 'detectedLanguage', 'requiredTimeframes', 'summary'],
+      },
+    },
+  });
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  const rawText = (response.text ?? '').trim();
+  if (!rawText) {
+    throw new HttpStatusError(502, 'Transpiler returned an empty response.');
+  }
+
+  let parsed: {
+    compiledCode?: unknown;
+    detectedLanguage?: unknown;
+    requiredTimeframes?: unknown;
+    summary?: unknown;
+  };
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new HttpStatusError(502, 'Transpiler returned malformed JSON output.');
+  }
+
+  if (typeof parsed.compiledCode !== 'string' || !parsed.compiledCode.trim()) {
+    throw new HttpStatusError(502, 'Transpiler did not produce valid compiled JavaScript.');
+  }
+
+  const cleanedCode = parsed.compiledCode
+    .trim()
+    .replace(/^```(?:javascript|js)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const requiredTimeframes: Timeframe[] = Array.isArray(parsed.requiredTimeframes)
+    ? Array.from(
+        new Set(
+          parsed.requiredTimeframes.filter(
+            (tf): tf is Timeframe => typeof tf === 'string' && VALID_TIMEFRAMES.has(tf as Timeframe)
+          )
+        )
+      )
+    : [];
+
+  return {
+    compiledCode: cleanedCode,
+    detectedLanguage:
+      typeof parsed.detectedLanguage === 'string' ? parsed.detectedLanguage : 'Strategy',
+    requiredTimeframes,
+    summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+  };
+}
+
+function isValidationMessage(msg: string): boolean {
+  return (
+    msg.includes('Invalid job ID') ||
+    msg.includes('Invalid symbol') ||
+    msg.includes('Strategy code') ||
+    msg.includes('Backtest configuration') ||
+    msg.includes('Config object') ||
+    msg.includes('Portfolio Mode') ||
+    msg.includes('Max Open Positions') ||
+    msg.includes('Max Allocation') ||
+    msg.includes('Initial Capital') ||
+    msg.includes('Spot Fee') ||
+    msg.includes('Slippage') ||
+    msg.includes('Timeframe') ||
+    msg.includes('Date') ||
+    msg.includes('escapes base directory')
+  );
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '512kb' }));
+
+  // CORS headers for /api/* so the GitHub Pages PWA (/Avs/) can also communicate with this VPS backend
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    return next();
+  });
+
+  const jobManager = new ServerJobManager({
+    dataDir: path.resolve(__dirname, 'data'),
+    transpileStrategy: transpileStrategyWithGemini,
+    maxConcurrentJobs: 2,
+  });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok' });
+    res.json(jobManager.getHealth());
+  });
+
+  app.post('/api/jobs', (req, res) => {
+    try {
+      const { config, code } = req.body ?? {};
+      const created = jobManager.createJob(config, code);
+      return res.status(202).json(created);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Invalid backtest job request.';
+      const status = isValidationMessage(message) ? 400 : 500;
+      return res.status(status).json({ error: message });
+    }
+  });
+
+  app.get('/api/jobs', (req, res) => {
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.floor(rawLimit))) : 20;
+    return res.json({ jobs: jobManager.listJobs(limit) });
+  });
+
+  app.get('/api/jobs/:id', (req, res) => {
+    try {
+      const detail = jobManager.getJob(req.params.id);
+      if (!detail) {
+        return res.status(404).json({ error: 'Job not found.' });
+      }
+      return res.json(detail);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to load job.';
+      return res.status(isValidationMessage(message) ? 400 : 500).json({ error: message });
+    }
+  });
+
+  app.get('/api/jobs/:id/chart/:symbol', (req, res) => {
+    try {
+      const rawView = typeof req.query.view === 'string' ? req.query.view : 'full';
+      if (!VALID_CHART_VIEWS.has(rawView as SplitViewMode)) {
+        return res
+          .status(400)
+          .json({ error: 'Invalid view parameter. Expected full, inSample, or outOfSample.' });
+      }
+      const chart = jobManager.getJobSymbolChart(
+        req.params.id,
+        req.params.symbol,
+        rawView as SplitViewMode
+      );
+      if (!chart) {
+        return res.status(404).json({ error: 'Symbol chart not found for this job.' });
+      }
+      return res.json(chart);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to load symbol chart.';
+      return res.status(isValidationMessage(message) ? 400 : 500).json({ error: message });
+    }
+  });
+
+  app.post('/api/jobs/:id/cancel', (req, res) => {
+    try {
+      const cancelled = jobManager.cancelJob(req.params.id);
+      if (!cancelled) {
+        return res.status(404).json({ error: 'Job not found.' });
+      }
+      return res.json(cancelled);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to cancel job.';
+      return res.status(isValidationMessage(message) ? 400 : 500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/jobs/:id', (req, res) => {
+    try {
+      const deleted = jobManager.deleteJob(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: 'Job not found.' });
+      }
+      return res.json({ deleted: true, jobId: req.params.id });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to delete job.';
+      return res.status(isValidationMessage(message) ? 400 : 500).json({ error: message });
+    }
   });
 
   app.post('/api/transpile', async (req, res) => {
     try {
       const { code } = req.body ?? {};
-      if (typeof code !== 'string' || code.trim().length === 0) {
-        return res.status(400).json({ error: 'Strategy code is required and must be a non-empty string.' });
-      }
-      if (code.length > MAX_CODE_CHARS) {
-        return res.status(400).json({ error: `Strategy code exceeds the maximum limit of ${MAX_CODE_CHARS.toLocaleString()} characters.` });
-      }
-
-      const ai = createGeminiClient();
-      if (!ai) {
-        return res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured on the server. Configure it in Settings > Secrets, or paste native JavaScript conforming to onCandle(ctx).',
-        });
-      }
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Transpile the following trading strategy into an exact deterministic JavaScript onCandle(ctx) function for the Binance Spot backtester:\n\n\`\`\`\n${code}\n\`\`\``,
-        config: {
-          systemInstruction: TRANSPILER_SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              compiledCode: {
-                type: Type.STRING,
-                description: 'Pure executable JavaScript defining function onCandle(ctx) { ... } with no markdown fences and no TypeScript syntax.',
-              },
-              detectedLanguage: {
-                type: Type.STRING,
-                description: 'Detected source language or framework, e.g. "Pine Script v5", "Python", "MQL5", "JavaScript", or "Custom Rules".',
-              },
-              requiredTimeframes: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Higher Binance Spot timeframes explicitly referenced by the strategy (from 1m, 5m, 15m, 30m, 1h, 4h, 1d). Empty array if single-timeframe.',
-              },
-              summary: {
-                type: Type.STRING,
-                description: 'One concise factual sentence describing the exact entry, exit, and risk rules transpiled.',
-              },
-            },
-            required: ['compiledCode', 'detectedLanguage', 'requiredTimeframes', 'summary'],
-          },
-        },
-      });
-
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        return res.status(502).json({ error: 'Transpiler returned an empty response.' });
-      }
-
-      let parsed: {
-        compiledCode?: unknown;
-        detectedLanguage?: unknown;
-        requiredTimeframes?: unknown;
-        summary?: unknown;
-      };
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        return res.status(502).json({ error: 'Transpiler returned malformed JSON output.' });
-      }
-
-      if (typeof parsed.compiledCode !== 'string' || !parsed.compiledCode.trim()) {
-        return res.status(502).json({ error: 'Transpiler did not produce valid compiled JavaScript.' });
-      }
-
-      // Strip accidental markdown fences if any
-      const cleanedCode = parsed.compiledCode
-        .trim()
-        .replace(/^```(?:javascript|js)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-
-      const requiredTimeframes = Array.isArray(parsed.requiredTimeframes)
-        ? Array.from(
-            new Set(
-              parsed.requiredTimeframes.filter(
-                (tf): tf is string => typeof tf === 'string' && VALID_TIMEFRAMES.has(tf)
-              )
-            )
-          )
-        : [];
-
-      return res.json({
-        compiledCode: cleanedCode,
-        detectedLanguage: typeof parsed.detectedLanguage === 'string' ? parsed.detectedLanguage : 'Strategy',
-        requiredTimeframes,
-        summary: typeof parsed.summary === 'string' ? parsed.summary : '',
-      });
+      const transpiled = await transpileStrategyWithGemini(code);
+      return res.json(transpiled);
     } catch (err: unknown) {
+      if (err instanceof HttpStatusError) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
       const message = err instanceof Error ? err.message : 'Unknown transpilation error';
       console.error('[transpile error]', message);
       return res.status(500).json({

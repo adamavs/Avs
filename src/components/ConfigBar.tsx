@@ -1,5 +1,14 @@
-import React from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  History,
+  Link2,
+  Loader2,
+  RotateCcw,
+  Server,
+  XCircle,
+} from 'lucide-react';
 import {
   countPortfolioSymbolTokens,
   getPortfolioMemoryWarning,
@@ -13,7 +22,9 @@ import type {
   BacktestConfig,
   BacktestMode,
   EntryPriorityMode,
+  ExecutionMode,
   PortfolioAllocationMode,
+  ServerHealthResponse,
   SplitMode,
   Timeframe,
 } from '../types';
@@ -64,6 +75,16 @@ interface ConfigBarProps {
   disabled: boolean;
   onChange: (next: BacktestConfig) => void;
   onResetDefaults: () => void;
+  executionMode: ExecutionMode;
+  onExecutionModeChange: (mode: ExecutionMode) => void;
+  serverUrl: string;
+  onServerUrlChange: (url: string) => void;
+  onTestServerHealth: () => void;
+  serverHealthState: 'idle' | 'testing' | 'ok' | 'error';
+  serverHealthMessage: string | null;
+  serverHealthData: ServerHealthResponse | null;
+  onOpenJobsDrawer: () => void;
+  activeServerJobsCount: number;
 }
 
 export const ConfigBar: React.FC<ConfigBarProps> = ({
@@ -71,11 +92,24 @@ export const ConfigBar: React.FC<ConfigBarProps> = ({
   disabled,
   onChange,
   onResetDefaults,
+  executionMode,
+  onExecutionModeChange,
+  serverUrl,
+  onServerUrlChange,
+  onTestServerHealth,
+  serverHealthState,
+  serverHealthMessage,
+  serverHealthData,
+  onOpenJobsDrawer,
+  activeServerJobsCount,
 }) => {
+  const [showServerUrlBar, setShowServerUrlBar] = useState(false);
+
   const mode: BacktestMode = config.mode ?? 'single';
   const allocationMode: PortfolioAllocationMode = config.allocationMode ?? 'shared_pool';
   const entryPriority: EntryPriorityMode = config.entryPriority ?? 'trend_efficiency';
   const isPortfolio = mode === 'portfolio';
+  const isServerMode = executionMode === 'server';
 
   const symbolTokenCount = isPortfolio
     ? countPortfolioSymbolTokens(config.portfolioSymbols ?? '')
@@ -94,9 +128,9 @@ export const ConfigBar: React.FC<ConfigBarProps> = ({
       className="border-b border-[#1e2530] bg-[#12161c]"
     >
       <div className="mx-auto max-w-[1440px] px-4 py-3.5 sm:px-6">
-        {/* Compact brand, mode toggle & rules header line */}
+        {/* Compact brand, mode toggles & actions header line */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-base font-semibold tracking-tight text-[#eaecef] whitespace-nowrap shrink-0">
               SpotBacktest
             </h1>
@@ -134,13 +168,81 @@ export const ConfigBar: React.FC<ConfigBarProps> = ({
                 Portfolio
               </button>
             </div>
+
+            {/* Execution Mode Toggle: Browser (Local) | Server (Background) */}
+            <div
+              role="group"
+              aria-label="Execution mode"
+              className="inline-flex items-center rounded-md border border-[#2b3139] bg-[#0b0e11] p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={!isServerMode}
+                disabled={disabled}
+                onClick={() => onExecutionModeChange('browser')}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f0b90b] disabled:opacity-60 ${
+                  !isServerMode
+                    ? 'bg-[#2b3139] text-[#eaecef]'
+                    : 'text-[#848e9c] hover:text-[#eaecef]'
+                }`}
+              >
+                Browser (Local)
+              </button>
+              <button
+                type="button"
+                aria-pressed={isServerMode}
+                disabled={disabled}
+                onClick={() => onExecutionModeChange('server')}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f0b90b] disabled:opacity-60 ${
+                  isServerMode
+                    ? 'bg-[#f0b90b]/20 text-[#f0b90b]'
+                    : 'text-[#848e9c] hover:text-[#eaecef]'
+                }`}
+              >
+                <Server className="h-3 w-3" aria-hidden="true" />
+                Server (Background)
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#848e9c]">
-            <span className="whitespace-nowrap">Binance Spot · Long-Only</span>
-            <span className="hidden sm:inline" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">Next-Open Fill · Zero Look-Ahead</span>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[#848e9c]">
+            <span className="hidden xl:inline whitespace-nowrap">
+              Binance Spot · Long-Only · Next-Open Fill
+            </span>
+
+            {isServerMode && (
+              <button
+                type="button"
+                aria-expanded={showServerUrlBar}
+                onClick={() => setShowServerUrlBar((prev) => !prev)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded border px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f0b90b] whitespace-nowrap shrink-0 ${
+                  showServerUrlBar || serverUrl
+                    ? 'border-[#f0b90b]/50 bg-[#0b0e11] text-[#f0b90b]'
+                    : 'border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:border-[#3e4756] hover:text-[#eaecef]'
+                }`}
+              >
+                <Link2 className="h-3 w-3" aria-hidden="true" />
+                Server URL
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenJobsDrawer}
+              data-testid="open-server-jobs-btn"
+              className="inline-flex h-7 items-center gap-1.5 rounded border border-[#2b3139] bg-[#0b0e11] px-2 text-xs font-medium text-[#c9d1d9] transition-colors hover:border-[#f0b90b]/60 hover:text-[#eaecef] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f0b90b] whitespace-nowrap shrink-0"
+            >
+              <History className="h-3 w-3 text-[#f0b90b]" aria-hidden="true" />
+              Server Jobs
+              {activeServerJobsCount > 0 && (
+                <span className="ml-0.5 rounded bg-[#f0b90b]/20 px-1 font-mono text-[10px] font-semibold text-[#f0b90b] tabular-nums">
+                  {activeServerJobsCount}
+                </span>
+              )}
+            </button>
+
             <PWAInstallButton disabled={disabled} />
+
             <button
               type="button"
               disabled={disabled}
@@ -152,6 +254,71 @@ export const ConfigBar: React.FC<ConfigBarProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Collapsible Server URL bar (shown when toggled in Server mode) */}
+        {isServerMode && showServerUrlBar && (
+          <div
+            data-testid="server-url-bar"
+            className="mb-3 rounded-md border border-[#2b3139] bg-[#0b0e11] px-3 py-2.5"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="cfg-server-url"
+                className="text-xs font-medium text-[#848e9c] whitespace-nowrap"
+              >
+                Backend URL
+              </label>
+              <input
+                id="cfg-server-url"
+                type="url"
+                value={serverUrl}
+                disabled={disabled}
+                onChange={(e) => onServerUrlChange(e.target.value)}
+                placeholder="Empty = same origin (or https://your-vps.example.com)"
+                spellCheck={false}
+                autoComplete="off"
+                className="h-8 min-w-[220px] flex-1 rounded border border-[#2b3139] bg-[#12161c] px-2.5 font-mono text-xs text-[#eaecef] placeholder-[#5e6673] transition-colors focus:border-[#f0b90b] focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="button"
+                onClick={onTestServerHealth}
+                disabled={serverHealthState === 'testing'}
+                data-testid="test-server-health-btn"
+                className="inline-flex h-8 items-center gap-1.5 rounded border border-[#2b3139] bg-[#12161c] px-3 text-xs font-medium text-[#eaecef] transition-colors hover:border-[#f0b90b] hover:text-[#f0b90b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f0b90b] disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {serverHealthState === 'testing' && (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                )}
+                Test Connection
+              </button>
+            </div>
+            {serverHealthMessage && (
+              <div
+                data-testid="server-health-status"
+                className={`mt-2 flex items-center gap-1.5 font-mono text-[11px] ${
+                  serverHealthState === 'ok'
+                    ? 'text-[#0ecb81]'
+                    : serverHealthState === 'error'
+                      ? 'text-[#ff8a98]'
+                      : 'text-[#848e9c]'
+                }`}
+              >
+                {serverHealthState === 'ok' && (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                {serverHealthState === 'error' && (
+                  <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {serverHealthMessage}
+                  {serverHealthState === 'ok' && serverHealthData
+                    ? ` · ${serverHealthData.activeJobs} active / ${serverHealthData.totalJobs} saved jobs`
+                    : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Portfolio-Only Controls */}
         {isPortfolio && (

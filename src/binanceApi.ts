@@ -1,13 +1,33 @@
 import { TIMEFRAME_MS } from './backtestEngine';
 import type { Candle, ExchangeSymbolRules, FetchProgress, Timeframe } from './types';
 
-const PRIMARY_BASE_URL = 'https://data-api.binance.vision/api/v3';
-const FALLBACK_BASE_URL = 'https://api.binance.com/api/v3';
+const VISION_BASE_URL = 'https://data-api.binance.vision/api/v3';
+const BINANCE_COM_BASE_URL = 'https://api.binance.com/api/v3';
 const KLINES_LIMIT = 1000;
 const SYMBOL_REGEX = /^[A-Z0-9]{2,20}$/;
 
 const exchangeRulesCache = new Map<string, ExchangeSymbolRules>();
 const klinesCache = new Map<string, Candle[]>();
+
+export interface ExternalKlineCache {
+  get: (cacheKey: string) => Promise<Candle[] | null> | Candle[] | null;
+  set: (cacheKey: string, candles: Candle[]) => Promise<void> | void;
+  has?: (cacheKey: string) => boolean;
+}
+
+export function isNodeServerRuntime(): boolean {
+  return (
+    typeof process !== 'undefined' &&
+    Boolean(process.versions?.node) &&
+    typeof window === 'undefined'
+  );
+}
+
+export function getBinanceBaseEndpoints(): readonly [string, string] {
+  return isNodeServerRuntime()
+    ? [BINANCE_COM_BASE_URL, VISION_BASE_URL]
+    : [VISION_BASE_URL, BINANCE_COM_BASE_URL];
+}
 
 export const MAX_PORTFOLIO_SYMBOLS = 50;
 
@@ -225,7 +245,7 @@ async function fetchBinanceJson<T>(
   pathAndQuery: string,
   signal?: AbortSignal
 ): Promise<T> {
-  const endpoints = [PRIMARY_BASE_URL, FALLBACK_BASE_URL];
+  const endpoints = getBinanceBaseEndpoints();
   const maxRateLimitRetries = 3;
   let lastError: Error | null = null;
 
@@ -431,6 +451,7 @@ export interface FetchKlinesOptions {
   onProgress?: (progress: FetchProgress) => void;
   cacheKey?: string;
   allowEmpty?: boolean;
+  externalCache?: ExternalKlineCache;
 }
 
 /**
@@ -439,7 +460,16 @@ export interface FetchKlinesOptions {
  */
 export async function fetchBinanceKlines(options: FetchKlinesOptions): Promise<Candle[]> {
   const symbol = validateSymbolFormat(options.symbol);
-  const { timeframe, startMs, endMs, signal, onProgress, cacheKey, allowEmpty = false } = options;
+  const {
+    timeframe,
+    startMs,
+    endMs,
+    signal,
+    onProgress,
+    cacheKey,
+    allowEmpty = false,
+    externalCache,
+  } = options;
 
   if (cacheKey) {
     const cached = klinesCache.get(cacheKey);
@@ -452,6 +482,20 @@ export async function fetchBinanceKlines(options: FetchKlinesOptions): Promise<C
         symbol,
       });
       return cached;
+    }
+    if (externalCache) {
+      const diskCached = await externalCache.get(cacheKey);
+      if (diskCached && (diskCached.length > 0 || allowEmpty)) {
+        klinesCache.set(cacheKey, diskCached);
+        onProgress?.({
+          timeframe,
+          loaded: diskCached.length,
+          estimatedTotal: Math.max(1, diskCached.length),
+          page: 1,
+          symbol,
+        });
+        return diskCached;
+      }
     }
   }
 
@@ -510,6 +554,9 @@ export async function fetchBinanceKlines(options: FetchKlinesOptions): Promise<C
   }
   if (cacheKey) {
     klinesCache.set(cacheKey, candles);
+    if (externalCache) {
+      await externalCache.set(cacheKey, candles);
+    }
   }
   return candles;
 }
@@ -526,7 +573,8 @@ export async function fetchHigherTimeframeKlines(
   signal?: AbortSignal,
   onProgress?: (progress: FetchProgress) => void,
   cacheKey?: string,
-  allowEmpty = false
+  allowEmpty = false,
+  externalCache?: ExternalKlineCache
 ): Promise<Candle[]> {
   const warmupBars = 250;
   const htfStartMs = Math.max(0, startMs - warmupBars * TIMEFRAME_MS[htf]);
@@ -539,6 +587,7 @@ export async function fetchHigherTimeframeKlines(
     onProgress,
     cacheKey,
     allowEmpty,
+    externalCache,
   });
 }
 
@@ -559,6 +608,7 @@ export interface FetchPortfolioDataOptions {
   endMs: number;
   signal?: AbortSignal;
   concurrency?: number;
+  externalCache?: ExternalKlineCache;
   onProgress?: (info: {
     completed: number;
     total: number;
@@ -586,6 +636,7 @@ export async function fetchPortfolioMarketData(
     endMs,
     signal,
     concurrency = 3,
+    externalCache,
     onProgress,
   } = options;
 
@@ -604,7 +655,7 @@ export async function fetchPortfolioMarketData(
 
       const symbol = symbols[idx];
       const baseKey = buildKlinesCacheKey(symbol, timeframe, startDate, endDate, false);
-      const isBaseCached = klinesCache.has(baseKey);
+      const isBaseCached = klinesCache.has(baseKey) || Boolean(externalCache?.has?.(baseKey));
 
       onProgress?.({
         completed,
@@ -625,6 +676,7 @@ export async function fetchPortfolioMarketData(
         signal,
         cacheKey: baseKey,
         allowEmpty: true,
+        externalCache,
       });
 
       const mtfCandles: Partial<Record<Timeframe, Candle[]>> = {};
@@ -639,7 +691,8 @@ export async function fetchPortfolioMarketData(
             signal,
             undefined,
             mtfKey,
-            true
+            true,
+            externalCache
           );
         }
       }

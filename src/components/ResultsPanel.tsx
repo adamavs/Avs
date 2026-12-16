@@ -3,6 +3,7 @@ import { Download } from 'lucide-react';
 import {
   isPortfolioResult,
   type AnyBacktestResult,
+  type PortfolioSymbolChartData,
   type SplitViewMode,
   type Trade,
 } from '../types';
@@ -22,6 +23,10 @@ import {
 
 interface ResultsPanelProps {
   result: AnyBacktestResult | null;
+  onLoadSymbolChart?: (
+    symbol: string,
+    view: SplitViewMode
+  ) => Promise<PortfolioSymbolChartData | null>;
 }
 
 const VIEW_MODES: ReadonlyArray<{ key: SplitViewMode; label: string }> = [
@@ -30,7 +35,7 @@ const VIEW_MODES: ReadonlyArray<{ key: SplitViewMode; label: string }> = [
   { key: 'outOfSample', label: 'Out-of-Sample' },
 ];
 
-export const ResultsPanel: React.FC<ResultsPanelProps> = ({ result }) => {
+export const ResultsPanel: React.FC<ResultsPanelProps> = ({ result, onLoadSymbolChart }) => {
   const [focusedTrade, setFocusedTrade] = useState<Trade | null>(null);
   const [viewMode, setViewMode] = useState<SplitViewMode>('full');
 
@@ -71,7 +76,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({ result }) => {
   }
 
   if (isPortfolioResult(result)) {
-    return <PortfolioResultsPanel result={result} />;
+    return <PortfolioResultsPanel result={result} onLoadSymbolChart={onLoadSymbolChart} />;
   }
 
   const split = result.split;

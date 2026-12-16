@@ -2,6 +2,7 @@ import type {
   BacktestConfig,
   BacktestMode,
   EntryPriorityMode,
+  ExecutionMode,
   PortfolioAllocationMode,
   SplitMode,
   Timeframe,
@@ -10,10 +11,14 @@ import { getDefaultDateRange } from './format';
 
 export const CONFIG_STORAGE_KEY = 'spotbacktest:config:v1';
 export const CODE_STORAGE_KEY = 'spotbacktest:code:v1';
+export const EXECUTION_MODE_STORAGE_KEY = 'spotbacktest:executionMode:v1';
+export const SERVER_URL_STORAGE_KEY = 'spotbacktest:serverUrl:v1';
+export const ACTIVE_JOB_ID_STORAGE_KEY = 'spotbacktest:activeJobId:v1';
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const VALID_MODES = new Set<BacktestMode>(['single', 'portfolio']);
+const VALID_EXECUTION_MODES = new Set<ExecutionMode>(['browser', 'server']);
 const VALID_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '30m', '1h', '4h', '1d']);
 const VALID_SPLIT_MODES = new Set<SplitMode>(['off', '70/30', '80/20', '60/40']);
 const VALID_ALLOCATION_MODES = new Set<PortfolioAllocationMode>(['shared_pool', 'equal_weight']);
@@ -23,6 +28,7 @@ const VALID_ENTRY_PRIORITIES = new Set<EntryPriorityMode>([
   'relative_volume',
 ]);
 const DATE_YYYY_MM_DD = /^\d{4}-\d{2}-\d{2}$/;
+const JOB_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 
 export const DEFAULT_PORTFOLIO_SYMBOLS = 'BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT';
 
@@ -61,6 +67,27 @@ function getBrowserStorage(explicit?: StorageLike | null): StorageLike | null {
 function isValidIsoDate(val: unknown): val is string {
   if (typeof val !== 'string' || !DATE_YYYY_MM_DD.test(val)) return false;
   return Number.isFinite(Date.parse(`${val}T00:00:00.000Z`));
+}
+
+/**
+ * Validates and normalizes a custom backend Server URL.
+ * Empty string means same-origin ("/api/...").
+ * Non-empty values must use http:// or https://.
+ */
+export function sanitizeServerUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -225,6 +252,90 @@ export function saveStoredCode(code: string, storage?: StorageLike | null): bool
   }
 }
 
+export function loadExecutionMode(storage?: StorageLike | null): ExecutionMode {
+  const store = getBrowserStorage(storage);
+  if (!store) return 'browser';
+
+  try {
+    const raw = store.getItem(EXECUTION_MODE_STORAGE_KEY);
+    return raw && VALID_EXECUTION_MODES.has(raw as ExecutionMode)
+      ? (raw as ExecutionMode)
+      : 'browser';
+  } catch {
+    return 'browser';
+  }
+}
+
+export function saveExecutionMode(mode: ExecutionMode, storage?: StorageLike | null): boolean {
+  const store = getBrowserStorage(storage);
+  if (!store) return false;
+
+  try {
+    const safeMode: ExecutionMode = VALID_EXECUTION_MODES.has(mode) ? mode : 'browser';
+    store.setItem(EXECUTION_MODE_STORAGE_KEY, safeMode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadServerUrl(storage?: StorageLike | null): string {
+  const store = getBrowserStorage(storage);
+  if (!store) return '';
+
+  try {
+    const raw = store.getItem(SERVER_URL_STORAGE_KEY);
+    return sanitizeServerUrl(raw);
+  } catch {
+    return '';
+  }
+}
+
+export function saveServerUrl(serverUrl: string, storage?: StorageLike | null): boolean {
+  const store = getBrowserStorage(storage);
+  if (!store) return false;
+
+  try {
+    const clean = sanitizeServerUrl(serverUrl);
+    if (!clean) {
+      store.removeItem(SERVER_URL_STORAGE_KEY);
+    } else {
+      store.setItem(SERVER_URL_STORAGE_KEY, clean);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadActiveJobId(storage?: StorageLike | null): string | null {
+  const store = getBrowserStorage(storage);
+  if (!store) return null;
+
+  try {
+    const raw = store.getItem(ACTIVE_JOB_ID_STORAGE_KEY);
+    return raw && JOB_ID_REGEX.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveJobId(jobId: string | null, storage?: StorageLike | null): boolean {
+  const store = getBrowserStorage(storage);
+  if (!store) return false;
+
+  try {
+    if (!jobId || !JOB_ID_REGEX.test(jobId)) {
+      store.removeItem(ACTIVE_JOB_ID_STORAGE_KEY);
+    } else {
+      store.setItem(ACTIVE_JOB_ID_STORAGE_KEY, jobId);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearStoredState(storage?: StorageLike | null): boolean {
   const store = getBrowserStorage(storage);
   if (!store) return false;
@@ -232,8 +343,12 @@ export function clearStoredState(storage?: StorageLike | null): boolean {
   try {
     store.removeItem(CONFIG_STORAGE_KEY);
     store.removeItem(CODE_STORAGE_KEY);
+    store.removeItem(EXECUTION_MODE_STORAGE_KEY);
+    store.removeItem(SERVER_URL_STORAGE_KEY);
+    store.removeItem(ACTIVE_JOB_ID_STORAGE_KEY);
     return true;
   } catch {
     return false;
   }
 }
+

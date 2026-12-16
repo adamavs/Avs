@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
-import type { PortfolioBacktestResult, SplitViewMode, Trade } from '../types';
+import type {
+  PortfolioBacktestResult,
+  PortfolioSymbolChartData,
+  SplitViewMode,
+  Trade,
+} from '../types';
 import { AssetBreakdownTable } from './AssetBreakdownTable';
 import { PortfolioCharts } from './PortfolioCharts';
 import { SplitComparisonTable } from './SplitComparisonTable';
@@ -17,6 +22,10 @@ import {
 
 interface PortfolioResultsPanelProps {
   result: PortfolioBacktestResult;
+  onLoadSymbolChart?: (
+    symbol: string,
+    view: SplitViewMode
+  ) => Promise<PortfolioSymbolChartData | null>;
 }
 
 const VIEW_MODES: ReadonlyArray<{ key: SplitViewMode; label: string }> = [
@@ -25,17 +34,28 @@ const VIEW_MODES: ReadonlyArray<{ key: SplitViewMode; label: string }> = [
   { key: 'outOfSample', label: 'Out-of-Sample' },
 ];
 
-export const PortfolioResultsPanel: React.FC<PortfolioResultsPanelProps> = ({ result }) => {
+export const PortfolioResultsPanel: React.FC<PortfolioResultsPanelProps> = ({
+  result,
+  onLoadSymbolChart,
+}) => {
   const [viewMode, setViewMode] = useState<SplitViewMode>('full');
   const [selectedSymbol, setSelectedSymbol] = useState<string>(result.symbols[0] ?? 'BTCUSDT');
   const [tradeSymbolFilter, setTradeSymbolFilter] = useState<string>('ALL');
   const [focusedTrade, setFocusedTrade] = useState<Trade | null>(null);
+  const [lazyChartsCache, setLazyChartsCache] = useState<
+    Record<string, PortfolioSymbolChartData>
+  >({});
+  const [isLoadingSymbolChart, setIsLoadingSymbolChart] = useState(false);
+  const [symbolChartError, setSymbolChartError] = useState<string | null>(null);
 
   useEffect(() => {
     setViewMode('full');
     setSelectedSymbol(result.symbols[0] ?? 'BTCUSDT');
     setTradeSymbolFilter('ALL');
     setFocusedTrade(null);
+    setLazyChartsCache({});
+    setIsLoadingSymbolChart(false);
+    setSymbolChartError(null);
   }, [result]);
 
   const split = result.split;
@@ -58,6 +78,43 @@ export const PortfolioResultsPanel: React.FC<PortfolioResultsPanelProps> = ({ re
     loadedTimeframes,
     executionTimeMs,
   } = activeResult;
+
+  const lazyCacheKey = `${viewMode}:${selectedSymbol}`;
+  const cachedLazyChart = lazyChartsCache[lazyCacheKey] ?? null;
+
+  useEffect(() => {
+    const inlineChart = activeResult.symbolCharts[selectedSymbol];
+    const hasInlineCandles = inlineChart && inlineChart.candles.length > 0;
+    const needsLazyLoad = Boolean(activeResult.symbolChartsLazy || !hasInlineCandles);
+
+    if (!selectedSymbol || hasInlineCandles || cachedLazyChart || !needsLazyLoad || !onLoadSymbolChart) {
+      setIsLoadingSymbolChart(false);
+      setSymbolChartError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingSymbolChart(true);
+    setSymbolChartError(null);
+
+    onLoadSymbolChart(selectedSymbol, viewMode)
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded) {
+          setLazyChartsCache((prev) => ({ ...prev, [lazyCacheKey]: loaded }));
+        }
+        setIsLoadingSymbolChart(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setSymbolChartError(err instanceof Error ? err.message : String(err));
+        setIsLoadingSymbolChart(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeResult, selectedSymbol, viewMode, lazyCacheKey, cachedLazyChart, onLoadSymbolChart]);
 
   const filteredTrades = useMemo(() => {
     if (tradeSymbolFilter === 'ALL') return trades;
@@ -401,6 +458,9 @@ export const PortfolioResultsPanel: React.FC<PortfolioResultsPanelProps> = ({ re
         onSelectSymbol={setSelectedSymbol}
         focusedTrade={focusedTrade}
         splitLineTime={split && viewMode === 'full' ? split.splitTime : null}
+        overrideSymbolData={cachedLazyChart}
+        isLoadingSymbolChart={isLoadingSymbolChart}
+        symbolChartError={symbolChartError}
       />
 
       {/* Sortable Per-Asset Breakdown Table */}

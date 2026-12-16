@@ -1,15 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ACTIVE_JOB_ID_STORAGE_KEY,
   clearStoredState,
   CODE_STORAGE_KEY,
   CONFIG_STORAGE_KEY,
   createDefaultConfig,
+  EXECUTION_MODE_STORAGE_KEY,
+  loadActiveJobId,
+  loadExecutionMode,
+  loadServerUrl,
   loadStoredCode,
   loadStoredConfig,
+  sanitizeServerUrl,
   sanitizeStoredConfig,
+  saveActiveJobId,
+  saveExecutionMode,
+  saveServerUrl,
   saveStoredCode,
   saveStoredConfig,
+  SERVER_URL_STORAGE_KEY,
   type StorageLike,
 } from './storage';
 import type { BacktestConfig } from '../types';
@@ -55,13 +65,47 @@ test('saveStoredConfig / loadStoredConfig and saveStoredCode / loadStoredCode ro
   assert.deepEqual(restoredConfig, custom);
   assert.equal(loadStoredCode(mem), strategyCode);
 
-  // Resetting clears both keys and restores defaults cleanly
+  // Resetting clears all keys and restores defaults cleanly
   assert.equal(clearStoredState(mem), true);
   assert.equal(mem.store.has(CONFIG_STORAGE_KEY), false);
   assert.equal(mem.store.has(CODE_STORAGE_KEY), false);
   assert.equal(loadStoredCode(mem), '');
   const defaults = createDefaultConfig();
   assert.deepEqual(loadStoredConfig(defaults, mem), defaults);
+});
+
+test('executionMode, serverUrl, and activeJobId persist safely and sanitize invalid values', () => {
+  const mem = createMemoryStorage();
+
+  assert.equal(loadExecutionMode(mem), 'browser');
+  assert.equal(saveExecutionMode('server', mem), true);
+  assert.equal(loadExecutionMode(mem), 'server');
+
+  // Server URL normalization & protocol validation
+  assert.equal(sanitizeServerUrl('https://vps.example.com///'), 'https://vps.example.com');
+  assert.equal(sanitizeServerUrl('http://10.0.0.5:3000/api-host/'), 'http://10.0.0.5:3000/api-host');
+  assert.equal(sanitizeServerUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeServerUrl('ftp://invalid.example.com'), '');
+
+  assert.equal(saveServerUrl('https://backtest.example.com/', mem), true);
+  assert.equal(loadServerUrl(mem), 'https://backtest.example.com');
+
+  assert.equal(saveActiveJobId('job_abc123_99ff', mem), true);
+  assert.equal(loadActiveJobId(mem), 'job_abc123_99ff');
+
+  // Invalid job ID is rejected and cleared
+  mem.store.set(ACTIVE_JOB_ID_STORAGE_KEY, '../escape');
+  assert.equal(loadActiveJobId(mem), null);
+
+  // clearStoredState wipes server keys too
+  saveActiveJobId('job_abc123_99ff', mem);
+  assert.equal(clearStoredState(mem), true);
+  assert.equal(mem.store.has(EXECUTION_MODE_STORAGE_KEY), false);
+  assert.equal(mem.store.has(SERVER_URL_STORAGE_KEY), false);
+  assert.equal(mem.store.has(ACTIVE_JOB_ID_STORAGE_KEY), false);
+  assert.equal(loadExecutionMode(mem), 'browser');
+  assert.equal(loadServerUrl(mem), '');
+  assert.equal(loadActiveJobId(mem), null);
 });
 
 test('sanitizeStoredConfig and loadStoredConfig recover safely from malformed JSON and out-of-range values', () => {
@@ -123,7 +167,13 @@ test('storage helpers handle throwing Storage implementations (private mode / qu
   const defaults = createDefaultConfig();
   assert.deepEqual(loadStoredConfig(defaults, throwingStorage), defaults);
   assert.equal(loadStoredCode(throwingStorage), '');
+  assert.equal(loadExecutionMode(throwingStorage), 'browser');
+  assert.equal(loadServerUrl(throwingStorage), '');
+  assert.equal(loadActiveJobId(throwingStorage), null);
   assert.equal(saveStoredConfig(defaults, throwingStorage), false);
   assert.equal(saveStoredCode('function onCandle() {}', throwingStorage), false);
+  assert.equal(saveExecutionMode('server', throwingStorage), false);
+  assert.equal(saveServerUrl('https://example.com', throwingStorage), false);
+  assert.equal(saveActiveJobId('job_12345678', throwingStorage), false);
   assert.equal(clearStoredState(throwingStorage), false);
 });

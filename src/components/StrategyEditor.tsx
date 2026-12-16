@@ -11,6 +11,7 @@ interface StrategyEditorProps {
   isRunning: boolean;
   statusText: string | null;
   progress: FetchProgress | null;
+  serverProgressPct?: number | null;
   error: string | null;
   compiledInfo: TranspileResult | null;
 }
@@ -24,6 +25,7 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
   isRunning,
   statusText,
   progress,
+  serverProgressPct = null,
   error,
   compiledInfo,
 }) => {
@@ -88,11 +90,13 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
   };
 
   const progressPct =
-    progress && typeof progress.totalSymbols === 'number' && progress.totalSymbols > 0
-      ? Math.min(100, Math.round(((progress.completedSymbols ?? 0) / progress.totalSymbols) * 100))
-      : progress && progress.estimatedTotal > 0
-        ? Math.min(100, Math.round((progress.loaded / progress.estimatedTotal) * 100))
-        : null;
+    typeof serverProgressPct === 'number' && Number.isFinite(serverProgressPct)
+      ? Math.max(0, Math.min(100, Math.round(serverProgressPct)))
+      : progress && typeof progress.totalSymbols === 'number' && progress.totalSymbols > 0
+        ? Math.min(100, Math.round(((progress.completedSymbols ?? 0) / progress.totalSymbols) * 100))
+        : progress && progress.estimatedTotal > 0
+          ? Math.min(100, Math.round((progress.loaded / progress.estimatedTotal) * 100))
+          : null;
 
   return (
     <section
@@ -199,21 +203,28 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
           />
         </div>
 
-        {/* Progress Bar (during paginated fetch or transpilation) */}
+        {/* Progress Bar (during paginated fetch, transpilation, or background server job) */}
         {isRunning && statusText && (
           <div
             role="status"
             aria-live="polite"
+            data-testid="backtest-progress-banner"
             className="mt-3 rounded-md border border-[#1e2530] bg-[#12161c] px-3.5 py-2.5"
           >
             <div className="flex items-center justify-between gap-2 text-xs text-[#c9d1d9]">
               <span>{statusText}</span>
-              {progress && (
-                <span className="font-mono text-[#848e9c] tabular-nums">
-                  {typeof progress.totalSymbols === 'number' && progress.totalSymbols > 0
-                    ? `${progress.completedSymbols ?? 0}/${progress.totalSymbols} symbols${progressPct !== null ? ` (${progressPct}%)` : ''}`
-                    : `${progress.loaded.toLocaleString()} candles · page ${progress.page}${progressPct !== null ? ` (${progressPct}%)` : ''}`}
+              {typeof serverProgressPct === 'number' ? (
+                <span className="font-mono text-[#f0b90b] tabular-nums">
+                  {Math.max(0, Math.min(100, Math.round(serverProgressPct)))}%
                 </span>
+              ) : (
+                progress && (
+                  <span className="font-mono text-[#848e9c] tabular-nums">
+                    {typeof progress.totalSymbols === 'number' && progress.totalSymbols > 0
+                      ? `${progress.completedSymbols ?? 0}/${progress.totalSymbols} symbols${progressPct !== null ? ` (${progressPct}%)` : ''}`
+                      : `${progress.loaded.toLocaleString()} candles · page ${progress.page}${progressPct !== null ? ` (${progressPct}%)` : ''}`}
+                  </span>
+                )
               )}
             </div>
             <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[#1e2530]">
