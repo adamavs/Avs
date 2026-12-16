@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, RotateCcw } from 'lucide-react';
 import {
   countPortfolioSymbolTokens,
   getPortfolioMemoryWarning,
@@ -62,9 +62,15 @@ interface ConfigBarProps {
   config: BacktestConfig;
   disabled: boolean;
   onChange: (next: BacktestConfig) => void;
+  onResetDefaults: () => void;
 }
 
-export const ConfigBar: React.FC<ConfigBarProps> = ({ config, disabled, onChange }) => {
+export const ConfigBar: React.FC<ConfigBarProps> = ({
+  config,
+  disabled,
+  onChange,
+  onResetDefaults,
+}) => {
   const mode: BacktestMode = config.mode ?? 'single';
   const allocationMode: PortfolioAllocationMode = config.allocationMode ?? 'shared_pool';
   const entryPriority: EntryPriorityMode = config.entryPriority ?? 'trend_efficiency';
@@ -129,10 +135,19 @@ export const ConfigBar: React.FC<ConfigBarProps> = ({ config, disabled, onChange
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#848e9c]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#848e9c]">
             <span className="whitespace-nowrap">Binance Spot · Long-Only</span>
             <span className="hidden sm:inline" aria-hidden="true">·</span>
             <span className="whitespace-nowrap">Next-Open Fill · Zero Look-Ahead</span>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onResetDefaults}
+              className="inline-flex h-7 items-center gap-1.5 rounded border border-[#2b3139] bg-[#0b0e11] px-2 text-xs font-medium text-[#848e9c] transition-colors hover:border-[#3e4756] hover:text-[#eaecef] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f0b90b] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              Reset Defaults
+            </button>
           </div>
         </div>
 

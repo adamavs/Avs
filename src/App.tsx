@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildKlinesCacheKey,
   fetchBinanceKlines,
@@ -30,35 +30,26 @@ import type {
   Timeframe,
   TranspileResult,
 } from './types';
-import { getDefaultDateRange } from './utils/format';
 import {
   classifyValidationStatus,
   computeSplitIndex,
   sliceInSampleMtfCandles,
   SPLIT_RATIO_MAP,
 } from './utils/splitValidation';
+import {
+  clearStoredState,
+  createDefaultConfig,
+  loadStoredCode,
+  loadStoredConfig,
+  saveStoredCode,
+  saveStoredConfig,
+} from './utils/storage';
+
+const CODE_SAVE_DEBOUNCE_MS = 350;
 
 export default function App() {
-  const defaultRange = getDefaultDateRange(90);
-
-  const [config, setConfig] = useState<BacktestConfig>({
-    symbol: 'BTCUSDT',
-    timeframe: '1h',
-    startDate: defaultRange.startDate,
-    endDate: defaultRange.endDate,
-    initialCapital: 10000,
-    feePct: 0.1,
-    slippagePct: 0.05,
-    splitMode: 'off',
-    mode: 'single',
-    portfolioSymbols: 'BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT',
-    allocationMode: 'shared_pool',
-    entryPriority: 'trend_efficiency',
-    maxOpenPositions: 5,
-    maxAllocationPct: 25,
-  });
-
-  const [code, setCode] = useState<string>('');
+  const [config, setConfig] = useState<BacktestConfig>(() => loadStoredConfig());
+  const [code, setCode] = useState<string>(() => loadStoredCode());
   const [isRunning, setIsRunning] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [progress, setProgress] = useState<FetchProgress | null>(null);
@@ -67,6 +58,71 @@ export default function App() {
   const [result, setResult] = useState<AnyBacktestResult | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const lastSavedConfigRef = useRef<BacktestConfig>(config);
+  const lastSavedCodeRef = useRef<string>(code);
+  const pendingCodeRef = useRef<string | null>(null);
+  const codeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (lastSavedConfigRef.current === config) return;
+    lastSavedConfigRef.current = config;
+    saveStoredConfig(config);
+  }, [config]);
+
+  useEffect(() => {
+    if (lastSavedCodeRef.current === code) return;
+    pendingCodeRef.current = code;
+    if (codeSaveTimerRef.current !== null) {
+      clearTimeout(codeSaveTimerRef.current);
+    }
+    codeSaveTimerRef.current = setTimeout(() => {
+      codeSaveTimerRef.current = null;
+      pendingCodeRef.current = null;
+      lastSavedCodeRef.current = code;
+      saveStoredCode(code);
+    }, CODE_SAVE_DEBOUNCE_MS);
+
+    return () => {
+      if (codeSaveTimerRef.current !== null) {
+        clearTimeout(codeSaveTimerRef.current);
+        codeSaveTimerRef.current = null;
+      }
+    };
+  }, [code]);
+
+  useEffect(() => {
+    const flushPendingCode = () => {
+      if (pendingCodeRef.current !== null) {
+        saveStoredCode(pendingCodeRef.current);
+        lastSavedCodeRef.current = pendingCodeRef.current;
+        pendingCodeRef.current = null;
+      }
+    };
+    window.addEventListener('beforeunload', flushPendingCode);
+    window.addEventListener('pagehide', flushPendingCode);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingCode);
+      window.removeEventListener('pagehide', flushPendingCode);
+    };
+  }, []);
+
+  const handleResetDefaults = useCallback(() => {
+    if (codeSaveTimerRef.current !== null) {
+      clearTimeout(codeSaveTimerRef.current);
+      codeSaveTimerRef.current = null;
+    }
+    pendingCodeRef.current = null;
+    clearStoredState();
+
+    const defaults = createDefaultConfig();
+    lastSavedConfigRef.current = defaults;
+    lastSavedCodeRef.current = '';
+    setConfig(defaults);
+    setCode('');
+    setError(null);
+    setCompiledInfo(null);
+    setResult(null);
+  }, []);
 
   const handleCancel = useCallback(() => {
     abortRef.current?.abort();
@@ -396,7 +452,12 @@ export default function App() {
     <div className="min-h-screen bg-[#0b0e11] text-[#eaecef]">
       <main>
         {/* Section 1: Compact Config Bar */}
-        <ConfigBar config={config} disabled={isRunning} onChange={setConfig} />
+        <ConfigBar
+          config={config}
+          disabled={isRunning}
+          onChange={setConfig}
+          onResetDefaults={handleResetDefaults}
+        />
 
         {/* Section 2: Strategy Code Box */}
         <StrategyEditor
