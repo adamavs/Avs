@@ -8,6 +8,7 @@ import {
   TOP_30_SPOT_PRESET,
   TOP_50_SPOT_PRESET,
 } from '../binanceApi';
+import { PWAInstallButton } from './PWAInstallButton';
 import type {
   BacktestConfig,
   BacktestMode,
@@ -139,6 +140,7 @@ export const ConfigBar: React.FC<ConfigBarProps> = ({
             <span className="whitespace-nowrap">Binance Spot · Long-Only</span>
             <span className="hidden sm:inline" aria-hidden="true">·</span>
             <span className="whitespace-nowrap">Next-Open Fill · Zero Look-Ahead</span>
+            <PWAInstallButton disabled={disabled} />
             <button
               type="button"
               disabled={disabled}

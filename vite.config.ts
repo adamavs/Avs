@@ -3,10 +3,20 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {ensurePwaIcons} from './scripts/generate-pwa-icons.mjs';
 
 export default defineConfig(() => {
   return {
     plugins: [
+      {
+        name: 'ensure-pwa-icons',
+        buildStart(): void {
+          ensurePwaIcons(false);
+        },
+        configureServer(): void {
+          ensurePwaIcons(false);
+        },
+      },
       react(),
       tailwindcss(),
       // Copies src/assets into dist/ so root-relative URLs like
